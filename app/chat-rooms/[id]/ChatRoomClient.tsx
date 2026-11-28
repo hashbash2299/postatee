@@ -5,8 +5,7 @@ import { collection, doc, getDoc, setDoc, deleteDoc, onSnapshot, addDoc, serverT
 import { onAuthStateChanged } from "firebase/auth"
 import Link from "next/link"
 import StoreBanner from "./StoreBanner"
-import dynamic from "next/dynamic"
-const MusicPlayer = dynamic(() => import("./MusicPlayer"), { ssr: false })
+
 const isOwnerRole = (role: any) => role === "owner" || role === "مالك"
 
 const SEAT_FRAMES = [
@@ -44,6 +43,18 @@ const ENTRANCES: any = {
 const EMOJIS = ["❤️","😂","😍","🔥","👏","🇸🇩","💚","😭"]
 const AUCTION_SEATS: Record<number, number> = { 2: 500, 3: 300 }
 
+// ✅ أغاني مقترحة للقائمة
+const SUGGESTED_SONGS = [
+  { title: "زنق - حلاوة", url: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3" },
+  { title: "حماسي - سوداني", url: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3" },
+  { title: "حنين - سوداني", url: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3" },
+]
+
+function getYoutubeId(url:string){
+  const m = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([^?&/]+)/)
+  return m ? m[1] : null
+}
+
 export default function ChatRoomClient({ id }: { id: string }) {
   const [room, setRoom] = useState<any>(null)
   const [user, setUser] = useState<any>(null)
@@ -61,50 +72,82 @@ export default function ChatRoomClient({ id }: { id: string }) {
   const [legendEntry, setLegendEntry] = useState<any>(null)
   const [entranceEntry, setEntranceEntry] = useState<any>(null)
   const [showAd, setShowAd] = useState(true)
+
+  // ✅ الموسيقى + القائمة
+  const [music, setMusic] = useState<any>(null)
+  const [playlist, setPlaylist] = useState<any[]>([])
+  const [showMusicPanel, setShowMusicPanel] = useState(false)
+  const [musicUrl, setMusicUrl] = useState("")
+  const [musicTitle, setMusicTitle] = useState("")
+  const [isLoop, setIsLoop] = useState(false)
+  const [isShuffle, setIsShuffle] = useState(false)
+  const audioRef = useRef<HTMLAudioElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const profileRef = useRef<any>(null)
-  const joinedRef = useRef(false)
 
   useEffect(()=>{ return onAuthStateChanged(auth, setUser) },[])
-
-  useEffect(()=>{ profileRef.current = userProfile },[userProfile])
 
   useEffect(()=>{
     if(!id) return
     const load = async () => {
-      try{
-        let snap = await getDoc(doc(db, "customRooms", id))
-        if(snap.exists()){ setRoom({id: snap.id, ...snap.data()}); return }
-        snap = await getDoc(doc(db, "chatRooms", id))
-        if(snap.exists()){ setRoom({id: snap.id, ...snap.data()}); return }
-        setRoom({ id, name: "مملكة القلوب", decoratedName: "مملكة القلوب ❤️", ownerUid: user?.uid })
-      }catch(e){ setRoom({ id, name: "مملكة القلوب", decoratedName: "مملكة القلوب ❤️", ownerUid: user?.uid }) }
+      let snap = await getDoc(doc(db, "customRooms", id))
+      if(snap.exists()){ setRoom({id: snap.id, ...snap.data()}); return }
+      snap = await getDoc(doc(db, "chatRooms", id))
+      if(snap.exists()){ setRoom({id: snap.id, ...snap.data()}); return }
+      setRoom({ id, name: "مملكة القلوب", decoratedName: "مملكة القلوب ❤️", ownerUid: user?.uid })
     }
     load()
-  },[id, user?.uid])
+  },[id])
 
   useEffect(()=>{
     if(!user) return
-    return onSnapshot(doc(db,"users",user.uid), s=>{ if(s.exists()){ setMyCoins(s.data().coins ?? 1000); setUserProfile(s.data()) } }, ()=>{})
+    const unsub = onSnapshot(doc(db,"users",user.uid), s=>{ if(s.exists()){ setMyCoins(s.data().coins ?? 1000); setUserProfile(s.data()) } })
+    return ()=> unsub()
   },[user])
 
   useEffect(()=>{
     if(!id) return
     return onSnapshot(collection(db, `chatRooms/${id}/seats`), snap=>{
       const m:any={}; snap.docs.forEach(d=> m[Number(d.id)]=d.data()); setSeats(m)
-    }, ()=>{})
+    })
   },[id])
 
-  // ✅ FIX: يشتغل مرة واحدة بس، وما يحذفك كل ما البروفايل يتغير
+  // ✅ الموسيقى الحالية
+  useEffect(()=>{
+    if(!id) return
+    return onSnapshot(doc(db, `chatRooms/${id}/music/current`), snap=>{
+      if(snap.exists()) setMusic(snap.data())
+      else setMusic(null)
+    })
+  },[id])
+
+  // ✅ قائمة التشغيل - مرتبة بالترتيب
+  useEffect(()=>{
+    if(!id) return
+    const q = query(collection(db, `chatRooms/${id}/music/playlist`), orderBy("order","asc"))
+    return onSnapshot(q, snap=> setPlaylist(snap.docs.map(d=>({id:d.id, ...d.data()}))))
+  },[id])
+
+  // ✅ تشغيل MP3
+  useEffect(()=>{
+    if(!music) { audioRef.current?.pause(); return }
+    if(music.isPlaying && music.type !== "youtube"){
+      if(audioRef.current){
+        if(audioRef.current.src !== music.url){
+          audioRef.current.src = music.url
+        }
+        audioRef.current.play().catch(()=>{})
+      }
+    } else {
+      audioRef.current?.pause()
+    }
+  },[music])
+
   useEffect(()=>{
     if(!id || !user) return
-    if(joinedRef.current) return
-    joinedRef.current = true
-    const profile = profileRef.current || {}
-    const isLegend = isOwnerRole(profile?.role)
-    const myEntrance = profile?.entrance || "none"
+    const isLegend = isOwnerRole(userProfile?.role)
+    const myEntrance = userProfile?.entrance || "none"
     const myRef = doc(db, `chatRooms/${id}/online/${user.uid}`)
-    setDoc(myRef, { uid:user.uid, joinedAt:serverTimestamp(), name:user.displayName, photo:user.photoURL || profile?.avatar || "", role: profile?.role || "member", isLegend, entrance: myEntrance }, { merge:true }).catch(()=>{})
+    setDoc(myRef, { uid:user.uid, joinedAt:serverTimestamp(), name:user.displayName, photo:user.photoURL || userProfile?.avatar || "", role: userProfile?.role || "member", isLegend, entrance: myEntrance }, { merge:true })
     const unsub = onSnapshot(collection(db, `chatRooms/${id}/online`), s=>{
       setOnlineCount(s.size); setJoinedCount(s.size)
       s.docChanges().forEach(change=>{
@@ -114,12 +157,12 @@ export default function ChatRoomClient({ id }: { id: string }) {
           else if(d.entrance && d.entrance !== "none" && ENTRANCES[d.entrance]){ setEntranceEntry({...d, entranceData: ENTRANCES[d.entrance]}); setTimeout(()=> setEntranceEntry(null), 3500) }
         }
       })
-    }, ()=>{})
-    if(isLegend){ setLegendEntry({ name: user.displayName, role: profile?.role, photo: user.photoURL }); setTimeout(()=> setLegendEntry(null), 4500) }
+    })
+    if(isLegend){ setLegendEntry({ name: user.displayName, role: userProfile?.role, photo: user.photoURL }); setTimeout(()=> setLegendEntry(null), 4500) }
     else if(myEntrance !== "none" && ENTRANCES[myEntrance]){ setEntranceEntry({ name: user.displayName, photo: user.photoURL, entranceData: ENTRANCES[myEntrance] }); setTimeout(()=> setEntranceEntry(null), 3500) }
     setIsJoined(true)
-    return ()=>{ joinedRef.current = false; deleteDoc(myRef).catch(()=>{}); unsub() }
-  },[id, user])
+    return ()=>{ deleteDoc(myRef).catch(()=>{}); unsub() }
+  },[id,user,userProfile?.role,userProfile?.entrance])
 
   useEffect(()=>{
     if(!id) return
@@ -127,7 +170,7 @@ export default function ChatRoomClient({ id }: { id: string }) {
     return onSnapshot(q, snap=>{
       setMessages(snap.docs.map(d=>({id:d.id,...d.data()})))
       setTimeout(()=> scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight),100)
-    }, ()=>{})
+    })
   },[id])
 
   const sendReaction = (emoji:string) => {
@@ -135,7 +178,7 @@ export default function ChatRoomClient({ id }: { id: string }) {
     const left = 20 + Math.random()*60
     setFlying(prev=>[...prev, {id:idR, emoji, left}])
     setTimeout(()=> setFlying(prev=>prev.filter(f=>f.id!==idR)), 2500)
-    addDoc(collection(db, `chatRooms/${id}/reactions`), { emoji, uid: user?.uid, createdAt: serverTimestamp() }).catch(()=>{})
+    addDoc(collection(db, `chatRooms/${id}/reactions`), { emoji, uid: user?.uid, createdAt: serverTimestamp() })
   }
 
   useEffect(()=>{
@@ -150,7 +193,7 @@ export default function ChatRoomClient({ id }: { id: string }) {
           setTimeout(()=> setFlying(prev=>prev.filter(f=>f.id!==idR)),2500)
         }
       })
-    }, ()=>{})
+    })
   },[id, user])
 
   const takeSeat = async (num:number) => {
@@ -160,43 +203,112 @@ export default function ChatRoomClient({ id }: { id: string }) {
     if(seat?.locked) return alert("المقعد مقفل 🔒")
     if(seat?.occupiedBy) return alert("المقعد مشغول")
     if(AUCTION_SEATS[num]){ setShowAuction(num); return }
-    try{
-      const myOld = Object.entries(seats).find(([_,v]:any)=> v.occupiedBy===user.uid)
-      if(myOld) await deleteDoc(doc(db, `chatRooms/${id}/seats/${myOld[0]}`))
-      await setDoc(doc(db, `chatRooms/${id}/seats/${num}`), { occupiedBy:user.uid, name:user.displayName||"سوداني", photo:userProfile?.avatar || user.photoURL||"", frame: userProfile?.seatFrame || "none", avatarFrame: userProfile?.avatarFrame || "none", nameColor: userProfile?.nameColor || "white", decoPrefix: userProfile?.decoPrefix || "", decoSuffix: userProfile?.decoSuffix || "", decoId: userProfile?.decoId || "none", entrance: userProfile?.entrance || "none", level: userProfile?.level || 1, role: userProfile?.role || "member", joinedAt:serverTimestamp() })
-    }catch(e){ console.log(e) }
+    const myOld = Object.entries(seats).find(([_,v]:any)=> v.occupiedBy===user.uid)
+    if(myOld) await deleteDoc(doc(db, `chatRooms/${id}/seats/${myOld[0]}`))
+    await setDoc(doc(db, `chatRooms/${id}/seats/${num}`), { occupiedBy:user.uid, name:user.displayName||"سوداني", photo:userProfile?.avatar || user.photoURL||"", frame: userProfile?.seatFrame || "none", avatarFrame: userProfile?.avatarFrame || "none", nameColor: userProfile?.nameColor || "white", decoPrefix: userProfile?.decoPrefix || "", decoSuffix: userProfile?.decoSuffix || "", decoId: userProfile?.decoId || "none", entrance: userProfile?.entrance || "none", level: userProfile?.level || 1, role: userProfile?.role || "member", joinedAt:serverTimestamp() })
   }
 
   const buyAuctionSeat = async (num:number) => {
     const price = AUCTION_SEATS[num]
     if(myCoins < price) return alert(`كوينزك ${myCoins} ما كافية! تحتاج ${price}`)
-    try{
-      setMyCoins(c=>c-price)
-      await updateDoc(doc(db,"users",user.uid), { coins: increment(-price) }).catch(()=>{})
-      if(room?.ownerUid) await updateDoc(doc(db,"users",room.ownerUid), { coins: increment(price) }).catch(()=>{})
-      const myOld = Object.entries(seats).find(([_,v]:any)=> v.occupiedBy===user.uid)
-      if(myOld) await deleteDoc(doc(db, `chatRooms/${id}/seats/${myOld[0]}`))
-      await setDoc(doc(db, `chatRooms/${id}/seats/${num}`), { occupiedBy:user.uid, name:user.displayName||"سوداني", photo:userProfile?.avatar || user.photoURL||"", isAuction:true, price, frame: userProfile?.seatFrame || "gold", avatarFrame: userProfile?.avatarFrame || "none", nameColor: userProfile?.nameColor || "gold", decoPrefix: userProfile?.decoPrefix || "", decoSuffix: userProfile?.decoSuffix || "", decoId: userProfile?.decoId || "none", entrance: userProfile?.entrance || "none", level: userProfile?.level || 1, role: userProfile?.role || "member", joinedAt:serverTimestamp() })
-      await addDoc(collection(db, `chatRooms/${id}/messages`), { text:`💰 ${user.displayName} اشترى مقعد ${num} بـ ${price} كوينز`, isSystem:true, createdAt:serverTimestamp() })
-      setShowAuction(null)
-    }catch(e){ console.log(e) }
+    setMyCoins(c=>c-price)
+    await updateDoc(doc(db,"users",user.uid), { coins: increment(-price) }).catch(()=>{})
+    if(room?.ownerUid) await updateDoc(doc(db,"users",room.ownerUid), { coins: increment(price) }).catch(()=>{})
+    const myOld = Object.entries(seats).find(([_,v]:any)=> v.occupiedBy===user.uid)
+    if(myOld) await deleteDoc(doc(db, `chatRooms/${id}/seats/${myOld[0]}`))
+    await setDoc(doc(db, `chatRooms/${id}/seats/${num}`), { occupiedBy:user.uid, name:user.displayName||"سوداني", photo:userProfile?.avatar || user.photoURL||"", isAuction:true, price, frame: userProfile?.seatFrame || "gold", avatarFrame: userProfile?.avatarFrame || "none", nameColor: userProfile?.nameColor || "gold", decoPrefix: userProfile?.decoPrefix || "", decoSuffix: userProfile?.decoSuffix || "", decoId: userProfile?.decoId || "none", entrance: userProfile?.entrance || "none", level: userProfile?.level || 1, role: userProfile?.role || "member", joinedAt:serverTimestamp() })
+    await addDoc(collection(db, `chatRooms/${id}/messages`), { text:`💰 ${user.displayName} اشترى مقعد ${num} بـ ${price} كوينز`, isSystem:true, createdAt:serverTimestamp() })
+    setShowAuction(null)
   }
 
   const leaveSeat = async (num:number) => {
     const seat=seats[num]
     if(seat?.occupiedBy!==user?.uid && room?.ownerUid!==user?.uid) return
-    try{ await deleteDoc(doc(db, `chatRooms/${id}/seats/${num}`)) }catch(e){}
+    await deleteDoc(doc(db, `chatRooms/${id}/seats/${num}`))
   }
 
   const sendMessage = async () => {
     if(!text.trim()||!user) return
-    try{
-      await addDoc(collection(db, `chatRooms/${id}/messages`), { text:text.trim(), uid:user.uid, displayName:user.displayName||"سوداني", photo:userProfile?.avatar || user.photoURL, nameColor: userProfile?.nameColor || "white", decoPrefix: userProfile?.decoPrefix || "", decoSuffix: userProfile?.decoSuffix || "", role: userProfile?.role || "member", createdAt:serverTimestamp() })
-      setText("")
-    }catch(e){ console.log(e) }
+    await addDoc(collection(db, `chatRooms/${id}/messages`), { text:text.trim(), uid:user.uid, displayName:user.displayName||"سوداني", photo:userProfile?.avatar || user.photoURL, nameColor: userProfile?.nameColor || "white", decoPrefix: userProfile?.decoPrefix || "", decoSuffix: userProfile?.decoSuffix || "", role: userProfile?.role || "member", createdAt:serverTimestamp() })
+    setText("")
   }
 
   const isRoomOwner = room?.ownerUid===user?.uid
+
+  // ===== 🎵 قائمة التشغيل - المالك بس =====
+  const addToPlaylist = async (url:string, title:string, autoPlay=false) => {
+    if(!isRoomOwner) return
+    if(!url) return alert("حط رابط")
+    const ytId = getYoutubeId(url)
+    const type = ytId ? "youtube" : "mp3"
+    const finalUrl = ytId ? `https://www.youtube.com/embed/${ytId}?autoplay=1` : url
+    const docRef = await addDoc(collection(db, `chatRooms/${id}/music/playlist`), {
+      url: finalUrl, rawUrl: url, ytId, type, title: title || "أغنية", order: playlist.length + 1, addedBy: user.uid, addedAt: serverTimestamp()
+    })
+    setMusicUrl(""); setMusicTitle("")
+    if(autoPlay || playlist.length === 0){
+      await playFromPlaylist({id: docRef.id, url: finalUrl, rawUrl: url, ytId, type, title: title || "أغنية"}, playlist.length)
+    }
+  }
+
+  const playFromPlaylist = async (song:any, index:number) => {
+    if(!isRoomOwner) return
+    await setDoc(doc(db, `chatRooms/${id}/music/current`), {
+      url: song.url, rawUrl: song.rawUrl, ytId: song.ytId || null, type: song.type, title: song.title, isPlaying: true, currentId: song.id, currentIndex: index, playedBy: user.uid, playedByName: user.displayName, startedAt: serverTimestamp()
+    })
+  }
+
+  const playNext = async () => {
+    if(!isRoomOwner) return
+    if(playlist.length === 0) return
+    let nextIndex = 0
+    if(isShuffle){
+      nextIndex = Math.floor(Math.random() * playlist.length)
+    } else {
+      const cur = music?.currentIndex ?? -1
+      nextIndex = cur + 1
+      if(nextIndex >= playlist.length){
+        if(isLoop) nextIndex = 0
+        else { await stopMusic(); return }
+      }
+    }
+    await playFromPlaylist(playlist[nextIndex], nextIndex)
+  }
+
+  const playPrev = async () => {
+    if(!isRoomOwner) return
+    const cur = music?.currentIndex ?? 0
+    const prevIndex = cur - 1 < 0 ? playlist.length - 1 : cur - 1
+    if(playlist[prevIndex]) await playFromPlaylist(playlist[prevIndex], prevIndex)
+  }
+
+  const togglePlay = async () => {
+    if(!isRoomOwner || !music) return
+    await updateDoc(doc(db, `chatRooms/${id}/music/current`), { isPlaying: !music.isPlaying })
+  }
+
+  const stopMusic = async () => {
+    if(!isRoomOwner) return
+    await deleteDoc(doc(db, `chatRooms/${id}/music/current`))
+  }
+
+  const removeFromPlaylist = async (songId:string) => {
+    if(!isRoomOwner) return
+    if(music?.currentId === songId) await stopMusic()
+    await deleteDoc(doc(db, `chatRooms/${id}/music/playlist/${songId}`))
+  }
+
+  const clearPlaylist = async () => {
+    if(!isRoomOwner) return
+    if(!confirm("امسح كل القائمة؟")) return
+    for(const s of playlist){ await deleteDoc(doc(db, `chatRooms/${id}/music/playlist/${s.id}`)) }
+    await stopMusic()
+  }
+
+  const onAudioEnded = async () => {
+    // ✅ لما تخلص أغنية MP3، شغّل البعدها تلقائي - للمالك بس هو البيحرك الكل
+    if(isRoomOwner) await playNext()
+  }
 
   const getAvatarClass = (avatarFrameId:string) => AVATAR_FRAMES.find(f=>f.id===avatarFrameId)?.class || "border-transparent"
 
@@ -266,13 +378,42 @@ export default function ChatRoomClient({ id }: { id: string }) {
           <div className="text-center"><h2 className="font-black text-[14px] truncate max-w-[160px]">{room.decoratedName||room.name}</h2><p className="text-[10px] text-white/60">{joinedCount} الأعضاء • 🟢 {onlineCount} • 💰 {myCoins}</p></div>
         </div>
         <div className="flex items-center gap-1.5">
+          {isRoomOwner && <button onClick={()=>setShowMusicPanel(true)} className={`w-8 h-8 rounded-full flex items-center justify-center text-[14px] relative ${music?.isPlaying ? "bg-[#00E676] text-black animate-pulse" : "bg-white/10"}`}>🎵{playlist.length>0 && <span className="absolute -top-1 -right-1 bg-violet-500 text-white text-[8px] w-4 h-4 rounded-full flex items-center justify-center font-black">{playlist.length}</span>}</button>}
           <div className="bg-white/10 px-2.5 py-1 rounded-full text-[11px]">🏆</div>
         </div>
       </div>
 
       <div className="relative z-10 p-2.5 px-3 shrink-0"><div className="grid grid-cols-4 gap-y-2.5 gap-x-2">{[1,2,3,4,5,6,7,8,9,10,11,12].map(renderSeat)}</div></div>
 
-      <MusicPlayer id={id} user={user} isRoomOwner={isRoomOwner} />
+      {/* ✅ مشغل الموسيقى - يظهر للكل */}
+      {music && (
+        <div className="relative z-10 mx-3 mb-2 shrink-0">
+          <div className="bg-gradient-to-r from-violet-900/80 to-[#122025] border border-violet-500/30 rounded-[16px] overflow-hidden">
+            <div className="flex items-center gap-3 p-2.5">
+              <div className={`w-10 h-10 rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-500 flex items-center justify-center text-[18px] shrink-0 ${music.isPlaying ? "animate-spin" : ""}`} style={{animationDuration: "3s"}}>🎵</div>
+              <div className="flex-1 min-w-0">
+                <p className="text-[12px] font-black truncate">{music.isPlaying ? "🔊" : "⏸️"} {music.title}</p>
+                <p className="text-[10px] text-white/50 truncate">{(music.currentIndex ?? 0) + 1} / {playlist.length} • شغّلها المالك {music.playedByName || ""} {isLoop ? "• 🔁 تكرار" : ""} {isShuffle ? "• 🔀 عشوائي" : ""}</p>
+              </div>
+              {isRoomOwner ? (
+                <div className="flex gap-1 shrink-0">
+                  <button onClick={playPrev} className="w-8 h-8 bg-white/20 rounded-full flex items-center justify-center text-[12px]">⏮️</button>
+                  <button onClick={togglePlay} className="w-8 h-8 bg-white rounded-full flex items-center justify-center text-black text-[14px]">{music.isPlaying ? "⏸️" : "▶️"}</button>
+                  <button onClick={playNext} className="w-8 h-8 bg-white/20 rounded-full flex items-center justify-center text-[12px]">⏭️</button>
+                  <button onClick={()=>setShowMusicPanel(true)} className="w-8 h-8 bg-violet-500/30 rounded-full flex items-center justify-center text-[12px]">📋</button>
+                </div>
+              ) : (
+                <button onClick={()=>setShowMusicPanel(true)} className="text-[10px] bg-white/10 px-2 py-1 rounded-full shrink-0">📋 القائمة ({playlist.length})</button>
+              )}
+            </div>
+            {music.type === "youtube" && music.isPlaying && (
+              <iframe src={music.url} className="w-full h-0 opacity-0 pointer-events-none" allow="autoplay" />
+            )}
+            {/* ✅ شريط تقدم القائمة */}
+            <div className="h-[3px] bg-white/10"><div className="h-full bg-violet-500 transition-all" style={{width: playlist.length ? `${(((music.currentIndex ?? 0)+1)/playlist.length)*100}%` : "0%"}} /></div>
+          </div>
+        </div>
+      )}
 
       {showAd && (
         <div className="relative z-10 mx-3 mb-2 shrink-0">
@@ -322,11 +463,82 @@ export default function ChatRoomClient({ id }: { id: string }) {
         <button onClick={sendMessage} className="w-10 h-10 shrink-0 bg-[#00E676] rounded-full flex items-center justify-center text-black font-black">➤</button>
       </div>
 
+      {/* ✅ لوحة قائمة التشغيل - المالك يضيف، الكل بيشوف */}
+      {showMusicPanel && (
+        <div className="fixed inset-0 bg-black/70 z-[150] flex items-end justify-center p-4" onClick={()=>setShowMusicPanel(false)}>
+          <div onClick={e=>e.stopPropagation()} className="bg-[#122025] rounded-[24px] p-5 w-full max-w-[420px] border border-white/10 max-h-[85vh] overflow-auto">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="font-black text-[16px]">🎵 قائمة التشغيل {playlist.length > 0 && `(${playlist.length})`}</h3>
+              <button onClick={()=>setShowMusicPanel(false)} className="w-8 h-8 bg-white/10 rounded-full">✕</button>
+            </div>
+
+            {/* أزرار التحكم - المالك بس */}
+            {isRoomOwner && (
+              <>
+                <div className="flex gap-2 mb-4">
+                  <button onClick={playPrev} className="flex-1 bg-white/10 py-3 rounded-full font-black">⏮️ السابق</button>
+                  <button onClick={togglePlay} className="flex-1 bg-[#00E676] text-black py-3 rounded-full font-black">{music?.isPlaying ? "⏸️ وقف" : "▶️ شغل"}</button>
+                  <button onClick={playNext} className="flex-1 bg-white/10 py-3 rounded-full font-black">التالي ⏭️</button>
+                </div>
+                <div className="flex gap-2 mb-4">
+                  <button onClick={()=>setIsLoop(!isLoop)} className={`flex-1 py-2.5 rounded-full font-black text-[12px] ${isLoop ? "bg-violet-500 text-white" : "bg-white/10"}`}>🔁 تكرار {isLoop ? "مفعل" : "متوقف"}</button>
+                  <button onClick={()=>setIsShuffle(!isShuffle)} className={`flex-1 py-2.5 rounded-full font-black text-[12px] ${isShuffle ? "bg-violet-500 text-white" : "bg-white/10"}`}>🔀 عشوائي {isShuffle ? "مفعل" : "متوقف"}</button>
+                  <button onClick={clearPlaylist} className="flex-1 py-2.5 rounded-full font-black text-[12px] bg-red-500/20 text-red-400">🗑️ مسح الكل</button>
+                </div>
+
+                {/* إضافة أغنية */}
+                <div className="space-y-2 bg-white/5 rounded-2xl p-3 mb-4">
+                  <p className="text-[12px] font-black">+ أضف أغنية للقائمة</p>
+                  <input value={musicUrl} onChange={e=>setMusicUrl(e.target.value)} placeholder="رابط يوتيوب أو MP3" className="w-full bg-white/10 rounded-xl px-4 py-3 text-[13px] outline-none" />
+                  <input value={musicTitle} onChange={e=>setMusicTitle(e.target.value)} placeholder="اسم الأغنية (اختياري)" className="w-full bg-white/10 rounded-xl px-4 py-3 text-[13px] outline-none" />
+                  <div className="flex gap-2">
+                    <button onClick={()=>addToPlaylist(musicUrl, musicTitle, false)} className="flex-1 bg-white/10 py-3 rounded-full font-black text-[13px]">+ أضف للقائمة</button>
+                    <button onClick={()=>addToPlaylist(musicUrl, musicTitle, true)} className="flex-1 bg-[#00E676] text-black py-3 rounded-full font-black text-[13px]">▶️ أضف وشغّل طوالي</button>
+                  </div>
+                </div>
+
+                <div className="mb-4">
+                  <p className="text-[12px] font-black mb-2">🎧 مقترحة - دوس عشان تضيف</p>
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {SUGGESTED_SONGS.map((s,i)=>(
+                      <button key={i} onClick={()=>addToPlaylist(s.url, s.title)} className="shrink-0 bg-white/10 px-3 py-2 rounded-full text-[11px] font-bold">+ {s.title}</button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* القائمة نفسها - للكل */}
+            <div className="space-y-2">
+              <p className="text-[12px] font-black text-white/60">📋 القائمة الحالية</p>
+              {playlist.length === 0 && <p className="text-center text-white/40 py-6 text-[13px]">القائمة فاضية<br/>{isRoomOwner ? "أضف أغاني فوق" : "المالك لسه ما أضاف أغاني"}</p>}
+              {playlist.map((s,i)=>(
+                <div key={s.id} className={`flex items-center gap-3 rounded-xl p-3 ${music?.currentId===s.id ? "bg-violet-500/20 border border-violet-500/40" : "bg-white/5"}`}>
+                  <div className={`w-8 h-8 rounded-full flex items-center justify-center text-[12px] font-black shrink-0 ${music?.currentId===s.id ? "bg-violet-500" : "bg-white/10"}`}>{music?.currentId===s.id && music?.isPlaying ? "🎵" : i+1}</div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[13px] font-bold truncate">{s.title}</p>
+                    <p className="text-[10px] text-white/40">{s.type === "youtube" ? "YouTube" : "MP3"} {music?.currentId===s.id ? "• شغالة هسي" : ""}</p>
+                  </div>
+                  {isRoomOwner && (
+                    <div className="flex gap-1 shrink-0">
+                      <button onClick={()=>playFromPlaylist(s,i)} className="w-8 h-8 bg-[#00E676] text-black rounded-full flex items-center justify-center text-[12px]">▶️</button>
+                      <button onClick={()=>removeFromPlaylist(s.id)} className="w-8 h-8 bg-red-500/20 rounded-full flex items-center justify-center text-[12px]">🗑️</button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <audio ref={audioRef} loop={false} onEnded={onAudioEnded} className="hidden" />
+
       {showAuction && (
         <div className="fixed inset-0 bg-black/70 z-[100] flex items-center justify-center p-6" onClick={()=>setShowAuction(null)}>
           <div onClick={e=>e.stopPropagation()} className="bg-[#122025] rounded-[24px] p-6 w-full max-w-[320px] text-center border border-yellow-400/30">
             <div className="text-[50px]">💰</div><h3 className="font-black text-[18px] mt-2">مزاد مقعد {showAuction}</h3>
-            <p className="text-[13px] text-white/60 mt-1">مقعد VIP - السعر {AUCTION_SEATS[showAuction]} كوينز<br/>كوينزك: {myCoins} • الكوينز بتمشي لصاحب الغرفة</p>
+            <p className="text-[13px] text-white/60 mt-1">مقعد VIP - السعر {AUCTION_SEATS[showAuction]} كوينز<br/>كوينزك: {myCoins} • الفلوس بتمشي لصاحب الغرفة</p>
             <button onClick={()=>buyAuctionSeat(showAuction)} className="w-full mt-4 bg-yellow-500 text-black font-black py-3.5 rounded-full">اشتري الآن - {AUCTION_SEATS[showAuction]} 💰</button>
             <button onClick={()=>setShowAuction(null)} className="w-full mt-2 bg-white/10 py-3 rounded-full font-bold">إلغاء</button>
           </div>
