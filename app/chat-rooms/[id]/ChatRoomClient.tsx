@@ -39,11 +39,8 @@ const ENTRANCES: any = {
   king_entry: { label: "دخول الملوك 👑", icon: "👑", emojis: ["👑","⭐","💎","👑","✨","👑"], bg: "from-yellow-400/40 via-amber-500/20 to-transparent", text: "ملك دخل الغرفة... قومو على حيلكم 👑" },
   legend: { label: "دخول أسطوري ⚡", icon: "⚡", emojis: ["⚡","🔥","💎","👑","🌟","⚡"], bg: "from-violet-500/40 via-yellow-400/20 to-transparent", text: "أسطورة دخلت... الكل يسكت ⚡" },
 }
-
 const EMOJIS = ["❤️","😂","😍","🔥","👏","🇸🇩","💚","😭"]
 const AUCTION_SEATS: Record<number, number> = { 2: 500, 3: 300 }
-
-// ✅ أغاني مقترحة للقائمة
 const SUGGESTED_SONGS = [
   { title: "زنق - حلاوة", url: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3" },
   { title: "حماسي - سوداني", url: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3" },
@@ -54,6 +51,11 @@ function getYoutubeId(url:string){
   const m = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([^?&/]+)/)
   return m ? m[1] : null
 }
+
+// ✅ مسارات الموسيقى الصحيحة - مطابقة للرولز 100%
+const musicCurrentRef = (roomId:string) => doc(db, "chatRooms", roomId, "music_current", "current")
+const musicPlaylistCol = (roomId:string) => collection(db, "chatRooms", roomId, "music_playlist")
+const musicPlaylistDoc = (roomId:string, songId:string) => doc(db, "chatRooms", roomId, "music_playlist", songId)
 
 export default function ChatRoomClient({ id }: { id: string }) {
   const [room, setRoom] = useState<any>(null)
@@ -73,7 +75,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
   const [entranceEntry, setEntranceEntry] = useState<any>(null)
   const [showAd, setShowAd] = useState(true)
 
-  // ✅ الموسيقى + القائمة
   const [music, setMusic] = useState<any>(null)
   const [playlist, setPlaylist] = useState<any[]>([])
   const [showMusicPanel, setShowMusicPanel] = useState(false)
@@ -83,24 +84,28 @@ export default function ChatRoomClient({ id }: { id: string }) {
   const [isShuffle, setIsShuffle] = useState(false)
   const audioRef = useRef<HTMLAudioElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const profileRef = useRef<any>(null)
+  profileRef.current = userProfile
 
   useEffect(()=>{ return onAuthStateChanged(auth, setUser) },[])
 
   useEffect(()=>{
     if(!id) return
     const load = async () => {
-      let snap = await getDoc(doc(db, "customRooms", id))
-      if(snap.exists()){ setRoom({id: snap.id, ...snap.data()}); return }
-      snap = await getDoc(doc(db, "chatRooms", id))
-      if(snap.exists()){ setRoom({id: snap.id, ...snap.data()}); return }
-      setRoom({ id, name: "مملكة القلوب", decoratedName: "مملكة القلوب ❤️", ownerUid: user?.uid })
+      try{
+        let snap = await getDoc(doc(db, "customRooms", id))
+        if(snap.exists()){ setRoom({id: snap.id, ...snap.data()}); return }
+        snap = await getDoc(doc(db, "chatRooms", id))
+        if(snap.exists()){ setRoom({id: snap.id, ...snap.data()}); return }
+        setRoom({ id, name: "مملكة القلوب", decoratedName: "مملكة القلوب ❤️", ownerUid: user?.uid })
+      }catch{ setRoom({ id, name: "مملكة القلوب", decoratedName: "مملكة القلوب ❤️" }) }
     }
     load()
   },[id])
 
   useEffect(()=>{
     if(!user) return
-    const unsub = onSnapshot(doc(db,"users",user.uid), s=>{ if(s.exists()){ setMyCoins(s.data().coins ?? 1000); setUserProfile(s.data()) } })
+    const unsub = onSnapshot(doc(db,"users",user.uid), s=>{ if(s.exists()){ setMyCoins(s.data().coins ?? 1000); setUserProfile(s.data()) } }, ()=>{})
     return ()=> unsub()
   },[user])
 
@@ -108,33 +113,30 @@ export default function ChatRoomClient({ id }: { id: string }) {
     if(!id) return
     return onSnapshot(collection(db, `chatRooms/${id}/seats`), snap=>{
       const m:any={}; snap.docs.forEach(d=> m[Number(d.id)]=d.data()); setSeats(m)
-    })
+    }, ()=>{})
   },[id])
 
-  // ✅ الموسيقى الحالية
+  // ✅ الموسيقى الحالية - مسار صحيح
   useEffect(()=>{
     if(!id) return
-    return onSnapshot(doc(db, `chatRooms/${id}/music/current`), snap=>{
+    return onSnapshot(musicCurrentRef(id), snap=>{
       if(snap.exists()) setMusic(snap.data())
       else setMusic(null)
-    })
+    }, ()=> setMusic(null))
   },[id])
 
-  // ✅ قائمة التشغيل - مرتبة بالترتيب
+  // ✅ قائمة التشغيل - مسار صحيح 3 أجزاء، ما بيحتاج Index
   useEffect(()=>{
     if(!id) return
-    const q = query(collection(db, `chatRooms/${id}/music/playlist`), orderBy("order","asc"))
-    return onSnapshot(q, snap=> setPlaylist(snap.docs.map(d=>({id:d.id, ...d.data()}))))
+    const q = query(musicPlaylistCol(id), orderBy("order","asc"))
+    return onSnapshot(q, snap=> setPlaylist(snap.docs.map(d=>({id:d.id, ...d.data()}))), ()=> setPlaylist([]))
   },[id])
 
-  // ✅ تشغيل MP3
   useEffect(()=>{
     if(!music) { audioRef.current?.pause(); return }
     if(music.isPlaying && music.type !== "youtube"){
       if(audioRef.current){
-        if(audioRef.current.src !== music.url){
-          audioRef.current.src = music.url
-        }
+        if(audioRef.current.src !== music.url) audioRef.current.src = music.url
         audioRef.current.play().catch(()=>{})
       }
     } else {
@@ -142,12 +144,14 @@ export default function ChatRoomClient({ id }: { id: string }) {
     }
   },[music])
 
+  // ✅ Online - بدون Loop: يعتمد على id و uid بس
   useEffect(()=>{
     if(!id || !user) return
-    const isLegend = isOwnerRole(userProfile?.role)
-    const myEntrance = userProfile?.entrance || "none"
+    const p = profileRef.current || {}
+    const isLegend = isOwnerRole(p?.role)
+    const myEntrance = p?.entrance || "none"
     const myRef = doc(db, `chatRooms/${id}/online/${user.uid}`)
-    setDoc(myRef, { uid:user.uid, joinedAt:serverTimestamp(), name:user.displayName, photo:user.photoURL || userProfile?.avatar || "", role: userProfile?.role || "member", isLegend, entrance: myEntrance }, { merge:true })
+    setDoc(myRef, { uid:user.uid, joinedAt:serverTimestamp(), name:user.displayName, photo:user.photoURL || p?.avatar || "", role: p?.role || "member", isLegend, entrance: myEntrance }, { merge:true }).catch(()=>{})
     const unsub = onSnapshot(collection(db, `chatRooms/${id}/online`), s=>{
       setOnlineCount(s.size); setJoinedCount(s.size)
       s.docChanges().forEach(change=>{
@@ -157,12 +161,12 @@ export default function ChatRoomClient({ id }: { id: string }) {
           else if(d.entrance && d.entrance !== "none" && ENTRANCES[d.entrance]){ setEntranceEntry({...d, entranceData: ENTRANCES[d.entrance]}); setTimeout(()=> setEntranceEntry(null), 3500) }
         }
       })
-    })
-    if(isLegend){ setLegendEntry({ name: user.displayName, role: userProfile?.role, photo: user.photoURL }); setTimeout(()=> setLegendEntry(null), 4500) }
+    }, ()=>{})
+    if(isLegend){ setLegendEntry({ name: user.displayName, role: p?.role, photo: user.photoURL }); setTimeout(()=> setLegendEntry(null), 4500) }
     else if(myEntrance !== "none" && ENTRANCES[myEntrance]){ setEntranceEntry({ name: user.displayName, photo: user.photoURL, entranceData: ENTRANCES[myEntrance] }); setTimeout(()=> setEntranceEntry(null), 3500) }
     setIsJoined(true)
     return ()=>{ deleteDoc(myRef).catch(()=>{}); unsub() }
-  },[id,user,userProfile?.role,userProfile?.entrance])
+  },[id, user?.uid])
 
   useEffect(()=>{
     if(!id) return
@@ -170,7 +174,7 @@ export default function ChatRoomClient({ id }: { id: string }) {
     return onSnapshot(q, snap=>{
       setMessages(snap.docs.map(d=>({id:d.id,...d.data()})))
       setTimeout(()=> scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight),100)
-    })
+    }, ()=>{})
   },[id])
 
   const sendReaction = (emoji:string) => {
@@ -178,7 +182,7 @@ export default function ChatRoomClient({ id }: { id: string }) {
     const left = 20 + Math.random()*60
     setFlying(prev=>[...prev, {id:idR, emoji, left}])
     setTimeout(()=> setFlying(prev=>prev.filter(f=>f.id!==idR)), 2500)
-    addDoc(collection(db, `chatRooms/${id}/reactions`), { emoji, uid: user?.uid, createdAt: serverTimestamp() })
+    addDoc(collection(db, `chatRooms/${id}/reactions`), { emoji, uid: user?.uid, createdAt: serverTimestamp() }).catch(()=>{})
   }
 
   useEffect(()=>{
@@ -193,8 +197,8 @@ export default function ChatRoomClient({ id }: { id: string }) {
           setTimeout(()=> setFlying(prev=>prev.filter(f=>f.id!==idR)),2500)
         }
       })
-    })
-  },[id, user])
+    }, ()=>{})
+  },[id, user?.uid])
 
   const takeSeat = async (num:number) => {
     if(!user) return alert("سجل دخول أول")
@@ -235,14 +239,13 @@ export default function ChatRoomClient({ id }: { id: string }) {
 
   const isRoomOwner = room?.ownerUid===user?.uid
 
-  // ===== 🎵 قائمة التشغيل - المالك بس =====
   const addToPlaylist = async (url:string, title:string, autoPlay=false) => {
     if(!isRoomOwner) return
     if(!url) return alert("حط رابط")
     const ytId = getYoutubeId(url)
     const type = ytId ? "youtube" : "mp3"
     const finalUrl = ytId ? `https://www.youtube.com/embed/${ytId}?autoplay=1` : url
-    const docRef = await addDoc(collection(db, `chatRooms/${id}/music/playlist`), {
+    const docRef = await addDoc(musicPlaylistCol(id), {
       url: finalUrl, rawUrl: url, ytId, type, title: title || "أغنية", order: playlist.length + 1, addedBy: user.uid, addedAt: serverTimestamp()
     })
     setMusicUrl(""); setMusicTitle("")
@@ -253,7 +256,7 @@ export default function ChatRoomClient({ id }: { id: string }) {
 
   const playFromPlaylist = async (song:any, index:number) => {
     if(!isRoomOwner) return
-    await setDoc(doc(db, `chatRooms/${id}/music/current`), {
+    await setDoc(musicCurrentRef(id), {
       url: song.url, rawUrl: song.rawUrl, ytId: song.ytId || null, type: song.type, title: song.title, isPlaying: true, currentId: song.id, currentIndex: index, playedBy: user.uid, playedByName: user.displayName, startedAt: serverTimestamp()
     })
   }
@@ -262,15 +265,11 @@ export default function ChatRoomClient({ id }: { id: string }) {
     if(!isRoomOwner) return
     if(playlist.length === 0) return
     let nextIndex = 0
-    if(isShuffle){
-      nextIndex = Math.floor(Math.random() * playlist.length)
-    } else {
+    if(isShuffle){ nextIndex = Math.floor(Math.random() * playlist.length) }
+    else {
       const cur = music?.currentIndex ?? -1
       nextIndex = cur + 1
-      if(nextIndex >= playlist.length){
-        if(isLoop) nextIndex = 0
-        else { await stopMusic(); return }
-      }
+      if(nextIndex >= playlist.length){ if(isLoop) nextIndex = 0; else { await stopMusic(); return } }
     }
     await playFromPlaylist(playlist[nextIndex], nextIndex)
   }
@@ -284,32 +283,28 @@ export default function ChatRoomClient({ id }: { id: string }) {
 
   const togglePlay = async () => {
     if(!isRoomOwner || !music) return
-    await updateDoc(doc(db, `chatRooms/${id}/music/current`), { isPlaying: !music.isPlaying })
+    await updateDoc(musicCurrentRef(id), { isPlaying: !music.isPlaying })
   }
 
   const stopMusic = async () => {
     if(!isRoomOwner) return
-    await deleteDoc(doc(db, `chatRooms/${id}/music/current`))
+    await deleteDoc(musicCurrentRef(id))
   }
 
   const removeFromPlaylist = async (songId:string) => {
     if(!isRoomOwner) return
     if(music?.currentId === songId) await stopMusic()
-    await deleteDoc(doc(db, `chatRooms/${id}/music/playlist/${songId}`))
+    await deleteDoc(musicPlaylistDoc(id, songId))
   }
 
   const clearPlaylist = async () => {
     if(!isRoomOwner) return
     if(!confirm("امسح كل القائمة؟")) return
-    for(const s of playlist){ await deleteDoc(doc(db, `chatRooms/${id}/music/playlist/${s.id}`)) }
+    for(const s of playlist){ await deleteDoc(musicPlaylistDoc(id, s.id)) }
     await stopMusic()
   }
 
-  const onAudioEnded = async () => {
-    // ✅ لما تخلص أغنية MP3، شغّل البعدها تلقائي - للمالك بس هو البيحرك الكل
-    if(isRoomOwner) await playNext()
-  }
-
+  const onAudioEnded = async () => { if(isRoomOwner) await playNext() }
   const getAvatarClass = (avatarFrameId:string) => AVATAR_FRAMES.find(f=>f.id===avatarFrameId)?.class || "border-transparent"
 
   const renderSeat = (num:number) => {
@@ -385,7 +380,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
 
       <div className="relative z-10 p-2.5 px-3 shrink-0"><div className="grid grid-cols-4 gap-y-2.5 gap-x-2">{[1,2,3,4,5,6,7,8,9,10,11,12].map(renderSeat)}</div></div>
 
-      {/* ✅ مشغل الموسيقى - يظهر للكل */}
       {music && (
         <div className="relative z-10 mx-3 mb-2 shrink-0">
           <div className="bg-gradient-to-r from-violet-900/80 to-[#122025] border border-violet-500/30 rounded-[16px] overflow-hidden">
@@ -409,7 +403,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
             {music.type === "youtube" && music.isPlaying && (
               <iframe src={music.url} className="w-full h-0 opacity-0 pointer-events-none" allow="autoplay" />
             )}
-            {/* ✅ شريط تقدم القائمة */}
             <div className="h-[3px] bg-white/10"><div className="h-full bg-violet-500 transition-all" style={{width: playlist.length ? `${(((music.currentIndex ?? 0)+1)/playlist.length)*100}%` : "0%"}} /></div>
           </div>
         </div>
@@ -463,7 +456,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
         <button onClick={sendMessage} className="w-10 h-10 shrink-0 bg-[#00E676] rounded-full flex items-center justify-center text-black font-black">➤</button>
       </div>
 
-      {/* ✅ لوحة قائمة التشغيل - المالك يضيف، الكل بيشوف */}
       {showMusicPanel && (
         <div className="fixed inset-0 bg-black/70 z-[150] flex items-end justify-center p-4" onClick={()=>setShowMusicPanel(false)}>
           <div onClick={e=>e.stopPropagation()} className="bg-[#122025] rounded-[24px] p-5 w-full max-w-[420px] border border-white/10 max-h-[85vh] overflow-auto">
@@ -471,8 +463,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
               <h3 className="font-black text-[16px]">🎵 قائمة التشغيل {playlist.length > 0 && `(${playlist.length})`}</h3>
               <button onClick={()=>setShowMusicPanel(false)} className="w-8 h-8 bg-white/10 rounded-full">✕</button>
             </div>
-
-            {/* أزرار التحكم - المالك بس */}
             {isRoomOwner && (
               <>
                 <div className="flex gap-2 mb-4">
@@ -485,8 +475,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
                   <button onClick={()=>setIsShuffle(!isShuffle)} className={`flex-1 py-2.5 rounded-full font-black text-[12px] ${isShuffle ? "bg-violet-500 text-white" : "bg-white/10"}`}>🔀 عشوائي {isShuffle ? "مفعل" : "متوقف"}</button>
                   <button onClick={clearPlaylist} className="flex-1 py-2.5 rounded-full font-black text-[12px] bg-red-500/20 text-red-400">🗑️ مسح الكل</button>
                 </div>
-
-                {/* إضافة أغنية */}
                 <div className="space-y-2 bg-white/5 rounded-2xl p-3 mb-4">
                   <p className="text-[12px] font-black">+ أضف أغنية للقائمة</p>
                   <input value={musicUrl} onChange={e=>setMusicUrl(e.target.value)} placeholder="رابط يوتيوب أو MP3" className="w-full bg-white/10 rounded-xl px-4 py-3 text-[13px] outline-none" />
@@ -496,7 +484,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
                     <button onClick={()=>addToPlaylist(musicUrl, musicTitle, true)} className="flex-1 bg-[#00E676] text-black py-3 rounded-full font-black text-[13px]">▶️ أضف وشغّل طوالي</button>
                   </div>
                 </div>
-
                 <div className="mb-4">
                   <p className="text-[12px] font-black mb-2">🎧 مقترحة - دوس عشان تضيف</p>
                   <div className="flex gap-2 overflow-x-auto pb-1">
@@ -507,8 +494,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
                 </div>
               </>
             )}
-
-            {/* القائمة نفسها - للكل */}
             <div className="space-y-2">
               <p className="text-[12px] font-black text-white/60">📋 القائمة الحالية</p>
               {playlist.length === 0 && <p className="text-center text-white/40 py-6 text-[13px]">القائمة فاضية<br/>{isRoomOwner ? "أضف أغاني فوق" : "المالك لسه ما أضاف أغاني"}</p>}
