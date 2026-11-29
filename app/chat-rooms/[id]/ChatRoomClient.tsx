@@ -52,7 +52,6 @@ function getYoutubeId(url:string){
   return m ? m[1] : null
 }
 
-// ✅ مسارات الموسيقى الصحيحة - مطابقة للرولز 100%
 const musicCurrentRef = (roomId:string) => doc(db, "chatRooms", roomId, "music_current", "current")
 const musicPlaylistCol = (roomId:string) => collection(db, "chatRooms", roomId, "music_playlist")
 const musicPlaylistDoc = (roomId:string, songId:string) => doc(db, "chatRooms", roomId, "music_playlist", songId)
@@ -82,10 +81,13 @@ export default function ChatRoomClient({ id }: { id: string }) {
   const [musicTitle, setMusicTitle] = useState("")
   const [isLoop, setIsLoop] = useState(false)
   const [isShuffle, setIsShuffle] = useState(false)
+  const [uploading, setUploading] = useState(false)
   const audioRef = useRef<HTMLAudioElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const profileRef = useRef<any>(null)
-  profileRef.current = userProfile
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  // ✅ منع Loop + منع تكرار الدخول المميز
+  const onlineKeyRef = useRef<string>("")
+  const entranceShownRef = useRef<boolean>(false)
 
   useEffect(()=>{ return onAuthStateChanged(auth, setUser) },[])
 
@@ -116,7 +118,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
     }, ()=>{})
   },[id])
 
-  // ✅ الموسيقى الحالية - مسار صحيح
   useEffect(()=>{
     if(!id) return
     return onSnapshot(musicCurrentRef(id), snap=>{
@@ -125,7 +126,6 @@ export default function ChatRoomClient({ id }: { id: string }) {
     }, ()=> setMusic(null))
   },[id])
 
-  // ✅ قائمة التشغيل - مسار صحيح 3 أجزاء، ما بيحتاج Index
   useEffect(()=>{
     if(!id) return
     const q = query(musicPlaylistCol(id), orderBy("order","asc"))
@@ -144,14 +144,24 @@ export default function ChatRoomClient({ id }: { id: string }) {
     }
   },[music])
 
-  // ✅ Online - بدون Loop: يعتمد على id و uid بس
+  // ✅ FIX الدخول المميز: ينتظر البروفايل، ويثبت مرة واحدة بس
   useEffect(()=>{
     if(!id || !user) return
-    const p = profileRef.current || {}
+    const p = userProfile || {}
+    // لو البروفايل لسه ما اتحمل، استنى - ما تعمل Online فاضي
+    if(!userProfile) return
+
     const isLegend = isOwnerRole(p?.role)
     const myEntrance = p?.entrance || "none"
+    const key = `${p?.role}-${myEntrance}`
     const myRef = doc(db, `chatRooms/${id}/online/${user.uid}`)
-    setDoc(myRef, { uid:user.uid, joinedAt:serverTimestamp(), name:user.displayName, photo:user.photoURL || p?.avatar || "", role: p?.role || "member", isLegend, entrance: myEntrance }, { merge:true }).catch(()=>{})
+
+    // لو نفس الـ role والـ entrance اتسجلوا قبل كده، ما تعيد
+    if(onlineKeyRef.current !== key){
+      onlineKeyRef.current = key
+      setDoc(myRef, { uid:user.uid, joinedAt:serverTimestamp(), name:user.displayName, photo:user.photoURL || p?.avatar || "", role: p?.role || "member", isLegend, entrance: myEntrance }, { merge:true }).catch(()=>{})
+    }
+
     const unsub = onSnapshot(collection(db, `chatRooms/${id}/online`), s=>{
       setOnlineCount(s.size); setJoinedCount(s.size)
       s.docChanges().forEach(change=>{
@@ -162,10 +172,25 @@ export default function ChatRoomClient({ id }: { id: string }) {
         }
       })
     }, ()=>{})
-    if(isLegend){ setLegendEntry({ name: user.displayName, role: p?.role, photo: user.photoURL }); setTimeout(()=> setLegendEntry(null), 4500) }
-    else if(myEntrance !== "none" && ENTRANCES[myEntrance]){ setEntranceEntry({ name: user.displayName, photo: user.photoURL, entranceData: ENTRANCES[myEntrance] }); setTimeout(()=> setEntranceEntry(null), 3500) }
+
+    // ✅ دخولي أنا - مرة واحدة بس
+    if(!entranceShownRef.current){
+      entranceShownRef.current = true
+      if(isLegend){ setLegendEntry({ name: user.displayName, role: p?.role, photo: user.photoURL }); setTimeout(()=> setLegendEntry(null), 4500) }
+      else if(myEntrance !== "none" && ENTRANCES[myEntrance]){ setEntranceEntry({ name: user.displayName, photo: user.photoURL, entranceData: ENTRANCES[myEntrance] }); setTimeout(()=> setEntranceEntry(null), 3500) }
+    }
+
     setIsJoined(true)
-    return ()=>{ deleteDoc(myRef).catch(()=>{}); unsub() }
+    return ()=>{ /* ما بنمسح هنا عشان ما يعمل خروج ودخول متكرر */ unsub() }
+  },[id, user?.uid, userProfile?.role, userProfile?.entrance, userProfile])
+
+  // ✅ امسح الـ Online لما تطلع من الصفحة بس
+  useEffect(()=>{
+    if(!id || !user) return
+    const myRef = doc(db, `chatRooms/${id}/online/${user.uid}`)
+    const handleLeave = ()=>{ deleteDoc(myRef).catch(()=>{}) }
+    window.addEventListener("beforeunload", handleLeave)
+    return ()=>{ window.removeEventListener("beforeunload", handleLeave); handleLeave() }
   },[id, user?.uid])
 
   useEffect(()=>{
@@ -252,6 +277,36 @@ export default function ChatRoomClient({ id }: { id: string }) {
     if(autoPlay || playlist.length === 0){
       await playFromPlaylist({id: docRef.id, url: finalUrl, rawUrl: url, ytId, type, title: title || "أغنية"}, playlist.length)
     }
+  }
+
+  // ✅ NEW: رفع MP3 من الجهاز - الأدمن بس
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if(!file) return
+    if(!isRoomOwner) return alert("المالك بس بيضيف أغاني")
+    if(!file.type.startsWith("audio")) return alert("اختار ملف صوتي MP3")
+    // Firestore ما بيقبل ملف أكبر من 1MB كـ DataURL، نبهو
+    if(file.size > 900 * 1024) return alert("الملف كبير شديد، اختار ملف أقل من 900KB عشان يشتغل للكل. لو داير ملفات كبيرة، قول لي نربط Firebase Storage")
+    setUploading(true)
+    const reader = new FileReader()
+    reader.onload = async () => {
+      try{
+        const dataUrl = reader.result as string
+        const title = musicTitle || file.name.replace(/\.[^/.]+$/, "")
+        const docRef = await addDoc(musicPlaylistCol(id), {
+          url: dataUrl, rawUrl: dataUrl, ytId: null, type: "mp3", title, order: playlist.length + 1, addedBy: user.uid, addedAt: serverTimestamp(), isLocalFile: true
+        })
+        setMusicTitle("")
+        if(playlist.length === 0){
+          await playFromPlaylist({id: docRef.id, url: dataUrl, rawUrl: dataUrl, ytId: null, type: "mp3", title}, playlist.length)
+        } else {
+          alert(`تم رفع: ${title} ✅`)
+        }
+      }catch(err){ alert("فشل الرفع، جرب ملف أصغر") }
+      setUploading(false)
+    }
+    reader.readAsDataURL(file)
+    e.target.value = ""
   }
 
   const playFromPlaylist = async (song:any, index:number) => {
@@ -483,6 +538,12 @@ export default function ChatRoomClient({ id }: { id: string }) {
                     <button onClick={()=>addToPlaylist(musicUrl, musicTitle, false)} className="flex-1 bg-white/10 py-3 rounded-full font-black text-[13px]">+ أضف للقائمة</button>
                     <button onClick={()=>addToPlaylist(musicUrl, musicTitle, true)} className="flex-1 bg-[#00E676] text-black py-3 rounded-full font-black text-[13px]">▶️ أضف وشغّل طوالي</button>
                   </div>
+                  {/* ✅ رفع من الجهاز */}
+                  <input ref={fileInputRef} type="file" accept="audio/*,.mp3" onChange={handleFileUpload} className="hidden" />
+                  <button onClick={()=>fileInputRef.current?.click()} disabled={uploading} className="w-full bg-violet-500 py-3 rounded-full font-black text-[13px] disabled:opacity-50">
+                    {uploading ? "جارٍ الرفع... ⏳" : "📁 ارفع MP3 من جهازك"}
+                  </button>
+                  <p className="text-[10px] text-white/40 text-center">الملف لازم يكون أقل من 900KB عشان يشتغل لكل الناس - لو داير ملفات كبيرة قول لي نربط Storage</p>
                 </div>
                 <div className="mb-4">
                   <p className="text-[12px] font-black mb-2">🎧 مقترحة - دوس عشان تضيف</p>
@@ -501,8 +562,8 @@ export default function ChatRoomClient({ id }: { id: string }) {
                 <div key={s.id} className={`flex items-center gap-3 rounded-xl p-3 ${music?.currentId===s.id ? "bg-violet-500/20 border border-violet-500/40" : "bg-white/5"}`}>
                   <div className={`w-8 h-8 rounded-full flex items-center justify-center text-[12px] font-black shrink-0 ${music?.currentId===s.id ? "bg-violet-500" : "bg-white/10"}`}>{music?.currentId===s.id && music?.isPlaying ? "🎵" : i+1}</div>
                   <div className="flex-1 min-w-0">
-                    <p className="text-[13px] font-bold truncate">{s.title}</p>
-                    <p className="text-[10px] text-white/40">{s.type === "youtube" ? "YouTube" : "MP3"} {music?.currentId===s.id ? "• شغالة هسي" : ""}</p>
+                    <p className="text-[13px] font-bold truncate">{s.title} {s.isLocalFile ? "📁" : ""}</p>
+                    <p className="text-[10px] text-white/40">{s.type === "youtube" ? "YouTube" : s.isLocalFile ? "من الجهاز" : "MP3"} {music?.currentId===s.id ? "• شغالة هسي" : ""}</p>
                   </div>
                   {isRoomOwner && (
                     <div className="flex gap-1 shrink-0">
